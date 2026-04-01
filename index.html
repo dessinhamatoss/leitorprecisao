@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Leitor de Precisão</title>
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+    <style>
+        body { margin: 0; background: #000; color: #fff; font-family: sans-serif; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+        #video { width: 100%; height: 45%; object-fit: cover; border-bottom: 8px solid #ffcc00; }
+        .controls { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; padding: 20px; }
+        .btn-principal { width: 100%; height: 120px; background: #ffcc00; color: #000; border: none; border-radius: 25px; font-size: 2.2rem; font-weight: bold; width: 100%; box-shadow: 0 8px 0 #b38f00; }
+        #status { font-size: 1.4rem; text-align: center; color: #ffcc00; min-height: 3.5em; font-weight: bold; padding: 10px; }
+    </style>
+</head>
+<body>
+
+    <video id="video" autoplay playsinline></video>
+    <div class="controls">
+        <div id="status">Aguardando...</div>
+        <button id="btnAcao" class="btn-principal" onclick="gerenciarBotao()">LER DOCUMENTO</button>
+    </div>
+    <canvas id="canvas" style="display:none;"></canvas>
+
+    <script>
+        const video = document.getElementById('video');
+        const statusTxt = document.getElementById('status');
+        const btnAcao = document.getElementById('btnAcao');
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+
+        let estado = "GUIA"; 
+        let ultimaFala = "";
+        let timerGuia = null;
+
+        function falar(texto, forcar = false) {
+            if (!forcar && (estado === "LENDO" || estado === "PROCESSANDO")) return;
+            if (!forcar && texto === ultimaFala) return;
+            window.speechSynthesis.cancel();
+            const msg = new SpeechSynthesisUtterance(texto);
+            msg.lang = 'pt-BR';
+            msg.rate = 0.95;
+            window.speechSynthesis.speak(msg);
+            ultimaFala = texto;
+            statusTxt.innerText = texto;
+        }
+
+        async function iniciar() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ 
+                    video: { facingMode: "environment", width: { ideal: 1920 } } 
+                });
+                video.srcObject = stream;
+                falar("Leitor pronto. Aponte para o papel.", true);
+                timerGuia = setInterval(executarGuia, 2800);
+            } catch (e) { falar("Erro na câmera.", true); }
+        }
+
+        function executarGuia() {
+            if (estado !== "GUIA") return;
+            const vW = 160; const vH = 120;
+            const off = document.createElement('canvas');
+            off.width = vW; off.height = vH;
+            const oCtx = off.getContext('2d');
+            oCtx.drawImage(video, 0, 0, vW, vH);
+            const p = oCtx.getImageData(0, 0, vW, vH).data;
+            
+            let claros = 0; let xM = 0; let yM = 0;
+            for (let i = 0; i < p.length; i += 4) {
+                if ((p[i] + p[i+1] + p[i+2]) / 3 > 125) {
+                    claros++; xM += (i/4)%vW; yM += Math.floor((i/4)/vW);
+                }
+            }
+
+            if (claros > 60) {
+                xM /= claros; yM /= claros;
+                if (xM < 60) falar("Mova para a esquerda.");
+                else if (xM > 100) falar("Mova para a direita.");
+                else if (yM < 45) falar("Suba o celular.");
+                else if (yM > 75) falar("Baixe o celular.");
+                else falar("Posição excelente.");
+            } else {
+                falar("Procure o papel.");
+            }
+        }
+
+        function gerenciarBotao() {
+            if (estado === "GUIA") capturarLimpo();
+            else if (estado === "LENDO") reiniciar();
+        }
+
+        async function capturarLimpo() {
+            clearInterval(timerGuia);
+            estado = "PROCESSANDO";
+            falar("Lendo com precisão, aguarde.", true);
+            
+            // Pausa pequena para estabilizar a mão
+            setTimeout(async () => {
+                canvas.width = video.videoWidth;
+                canvas.height = video.videoHeight;
+                // Filtro para eliminar sombras e ruídos
+                ctx.filter = 'contrast(1.8) grayscale(1) brightness(1.1)';
+                ctx.drawImage(video, 0, 0);
+
+                try {
+                    const worker = await Tesseract.createWorker('por');
+                    // PSM 3 varre a página toda, mas limpa o lixo
+                    await worker.setParameters({
+                        tessedit_char_whitelist: '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzÁÀÂÃÉÈÊÍÏÓÔÕÚÛÇáàâãéèêíïóôõúûç.,-/ ',
+                    });
+
+                    const result = await worker.recognize(canvas.toDataURL());
+                    
+                    // FILTRO DE LIXO: Só aceita palavras com sentido
+                    let palavras = result.data.words
+                        .filter(w => w.confidence > 75) // Só o que ele tem certeza
+                        .map(w => w.text)
+                        .join(' ');
+
+                    if (palavras.trim().length > 3) {
+                        estado = "LENDO";
+                        btnAcao.innerText = "NOVA LEITURA";
+                        falar("O documento diz: " + palavras, true);
+                    } else {
+                        falar("Não encontrei texto claro. Tente outro ângulo.", true);
+                        reiniciar();
+                    }
+                    await worker.terminate();
+                } catch (e) { 
+                    falar("Erro ao processar.", true); 
+                    reiniciar();
+                }
+            }, 700);
+        }
+
+        function reiniciar() {
+            window.speechSynthesis.cancel();
+            estado = "GUIA";
+            btnAcao.innerText = "LER DOCUMENTO";
+            falar("Pronto.", true);
+            clearInterval(timerGuia);
+            timerGuia = setInterval(executarGuia, 2800);
+        }
+
+        window.onload = iniciar;
+    </script>
+</body>
+</html>
